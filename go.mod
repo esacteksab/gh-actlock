@@ -1,6 +1,6 @@
 module github.com/esacteksab/gh-actlock
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
