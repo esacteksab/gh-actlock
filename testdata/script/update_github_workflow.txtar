@@ -50,4 +50,4 @@ permissions:
 
 jobs:
   goreleaser-check-reusable:
-    uses: esacteksab/.github/.github/workflows/tools.yml@92b607c2a49a19dc3bec489590a807b436a4c880  # v0.88.16
+    uses: esacteksab/.github/.github/workflows/tools.yml@aebe5ac32c868c96070f9c0f866a1856a1b620f5  # v0.89.8
