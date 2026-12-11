@@ -3,8 +3,8 @@ module github.com/esacteksab/gh-actlock
 go 1.27.5
 
 require (
-	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/charmbracelet/log v1.0.0
+	github.com/charmbracelet/lipgloss v1.1.1
+	github.com/charmbracelet/log v1.0.1
 	github.com/esacteksab/httpcache v0.6.1
 	github.com/google/go-github/v91 v91.0.0
 	github.com/rogpeppe/go-internal v1.16.0
