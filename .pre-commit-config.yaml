@@ -19,6 +19,8 @@ repos:
         name: "Check TOML"
       - id: check-yaml
         name: "Check YAML"
+        files: ^pnpm-lock\.yaml$
+        args: [--allow-multiple-documents]
       - id: check-merge-conflict
         name: "Check Merge Conflicts"
 

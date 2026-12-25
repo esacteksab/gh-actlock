@@ -7,34 +7,34 @@ changelog:
   categories:
     - title: ":warning: Update considerations and deprecations"
       labels:
-        - "type: breaking"
-        - "type: deprecation"
-        - "type: regression"
-        - "type: revert"
+        - "breaking"
+        - "deprecation"
+        - "regression"
+        - "revert"
 
     - title: ":rocket: New features and improvements"
       labels:
-        - "type: release"
-        - "type: feat"
-        - "type: enhancement"
-        - "type: refactor"
-        - "type: perf"
+        - "release"
+        - "feat"
+        - "enhancement"
+        - "refactor"
+        - "perf"
 
     - title: ":lady_beetle: Bug fixes"
       labels:
-        - "type: fix"
+        - "fix"
 
     - title: ":nail_care: Style"
       labels:
-        - "type: style"
+        - "style"
 
     - title: ":book: Documentation"
       labels:
-        - "type: docs"
+        - "docs"
 
     - title: ":test_tube: Test Dependency Upgrades"
       labels:
-        - "type: test"
+        - "test"
 
     - title: ":dependabot: :link: Library Updates"
       labels:
@@ -58,9 +58,12 @@ changelog:
 
     - title: ":robot: [Dev] CI/Build Dependency Upgrades"
       labels:
-        - "type: ci"
-        - "type: build"
+        - "ci"
+
+    - title: ":hook: [Dev] Pre-Commit Dependency Upgrades"
+      labels:
+        - "pre-commit"
 
     - title: ":broom: General Housekeeping"
       labels:
-        - "type: task"
+        - "task"

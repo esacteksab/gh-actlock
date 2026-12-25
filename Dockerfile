@@ -1,4 +1,4 @@
-FROM esacteksab/go:1.27.3-2026-10-30@sha256:8c920b5421d037ba6571daa53315f316e9d730cc4f162f97246b7015850a5474 AS builder
+FROM esacteksab/go:1.27.5-2026-12-09@sha256:d6aaa15412e2865a46f1af54e8c77a4896ccdea6aa09fb8943f107811e0d1ff1 AS builder
 
 ENV GOMODCACHE=/go/pkg/mod
 
