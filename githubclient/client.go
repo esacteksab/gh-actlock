@@ -4,9 +4,11 @@ package githubclient
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/google/go-github/v91/github"
 	"golang.org/x/oauth2"
@@ -205,8 +207,9 @@ func printRate(rate *github.Rate) {
 }
 
 // GetLatestActionRef retrieves the most recent reference (tag or release) for a GitHub repository
-// and its corresponding commit SHA. It first attempts to get the latest release, and if that fails,
-// falls back to the most recent tag.
+// and its corresponding commit SHA. It prefers the highest full version (such as v1.2.3) among the
+// most recent releases, then among the repository's tags. Only if there is no full version does it
+// fall back to the release marked "latest", and then to the most recent tag.
 //
 // - ctx: The context for API calls, allows for cancellation/timeouts.
 // - client: The initialized GitHub client for making API requests.
@@ -215,54 +218,96 @@ func printRate(rate *github.Rate) {
 // Returns:
 //   - string: The name of the latest reference (tag or release name)
 //   - string: The full SHA hash corresponding to that reference
-//   - error: An error if both release and tag retrieval fail
+//   - error: An error if the lookup fails or the repository has no tags
 func GetLatestActionRef(
 	ctx context.Context,
 	client *github.Client,
 	owner string,
 	repo string,
 ) (string, string, error) {
-	// First try to get the latest release as it's usually more stable
-	// Releases are formally published versions, often with release notes and assets
-	release, _, err := client.Repositories.GetLatestRelease(ctx, owner, repo)
-	if err == nil && release != nil && release.TagName != "" {
-		// If we found a release, get the commit SHA that the release tag points to.
-		sha, err := ResolveRefToSHA(ctx, client, owner, repo, release.TagName)
-		if err == nil {
-			// Return the release tag name and its corresponding commit SHA.
-			return release.TagName, sha, nil
+	// Compare recent releases rather than asking for the "latest" one, which can be an older
+	// version or, as with github/codeql-action, something that isn't the action at all.
+	version, err := highestReleaseVersion(ctx, client, owner, repo)
+	if err != nil {
+		return "", "", err
+	}
+	if version != "" {
+		sha, err := ResolveRefToSHA(ctx, client, owner, repo, version)
+		if err != nil {
+			return "", "", err
 		}
-		// If we couldn't get the SHA for the release tag, continue to try regular tags.
-		// This can happen if the release references a lightweight tag that doesn't exist as a full ref.
+		return version, sha, nil
 	}
 
-	// If no releases exist or there was an error getting them, fall back to listing tags
-	// Tags are simpler reference points that may or may not be associated with a release
-
-	// Set up pagination options to limit to the 10 most recent tags
-	opt := &github.ListOptions{PerPage: 10} //nolint:mnd
-
-	// Retrieve the list of tags for the repository
+	// No release has a full version, so look for one among the tags.
+	opt := &github.ListOptions{PerPage: 100} //nolint:mnd
 	tags, _, err := client.Repositories.ListTags(ctx, owner, repo, opt)
 	if err != nil {
 		return "", "", fmt.Errorf("error getting tags for %s/%s: %w", owner, repo, err)
 	}
+	if name, sha := highestTagVersion(tags); sha != "" {
+		return name, sha, nil
+	}
 
-	// Check if any tags were found
+	// There is no full version at all, so use whatever the repository does have.
+	return latestUnversionedRef(ctx, client, owner, repo, tags)
+}
+
+// highestReleaseVersion returns the highest full version among a repository's most recent
+// releases, ignoring drafts and pre-releases, or "" if there is none.
+func highestReleaseVersion(
+	ctx context.Context,
+	client *github.Client,
+	owner, repo string,
+) (string, error) {
+	// One page is enough: recent releases come first, just not in version order.
+	releases, _, err := client.Repositories.ListReleases(ctx, owner, repo, nil)
+	if err != nil {
+		return "", fmt.Errorf("error getting releases for %s/%s: %w", owner, repo, err)
+	}
+	var names []string
+	for _, release := range releases {
+		if !release.Draft && !release.Prerelease {
+			names = append(names, release.TagName)
+		}
+	}
+	return highestVersion(names), nil
+}
+
+// highestTagVersion returns the name and commit SHA of the tag with the highest full version,
+// or empty strings if there is none.
+func highestTagVersion(tags []*github.RepositoryTag) (name, sha string) {
+	shas := make(map[string]string, len(tags))
+	for _, tag := range tags {
+		shas[tag.GetName()] = tag.GetCommit().GetSHA()
+	}
+	name = highestVersion(slices.Collect(maps.Keys(shas)))
+	return name, shas[name]
+}
+
+// latestUnversionedRef returns the name and commit SHA of the release marked "latest" or, if
+// there is no such release, of the first tag. It is for repositories without full versions.
+func latestUnversionedRef(
+	ctx context.Context,
+	client *github.Client,
+	owner, repo string,
+	tags []*github.RepositoryTag,
+) (string, string, error) {
+	release, _, err := client.Repositories.GetLatestRelease(ctx, owner, repo)
+	if err == nil && release != nil && release.TagName != "" {
+		sha, err := ResolveRefToSHA(ctx, client, owner, repo, release.TagName)
+		if err == nil {
+			return release.TagName, sha, nil
+		}
+		// The release's tag couldn't be resolved, so continue to the tags.
+	}
+
 	if len(tags) == 0 {
 		return "", "", fmt.Errorf("no tags found for %s/%s", owner, repo)
 	}
-
-	// Use the first tag in the list, which is typically the most recent
-	// GitHub's API returns tags in reverse chronological order (newest first)
-	latestTag := tags[0]
-
-	// Validate that the tag contains all the data we need
-	// Tags should have a name and a commit SHA, but we check to be safe
-	if latestTag.Name == nil || latestTag.Commit == nil || latestTag.Commit.SHA == nil {
+	name, sha := tags[0].GetName(), tags[0].GetCommit().GetSHA()
+	if name == "" || sha == "" {
 		return "", "", fmt.Errorf("invalid tag data for %s/%s", owner, repo)
 	}
-
-	// Return the tag name and its corresponding commit SHA
-	return *latestTag.Name, *latestTag.Commit.SHA, nil
+	return name, sha, nil
 }
