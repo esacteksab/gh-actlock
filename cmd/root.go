@@ -110,144 +110,125 @@ var rootCmd = &cobra.Command{
 			Logger.Fatalf("Failed to initialize GitHub client: %v", err)
 		}
 
-		// Construct the path to the workflows directory.
-		workflowsDir := filepath.Join(ghDir, wfDir)
-		// Read the workflows directory entries.
-		workflows, err := os.ReadDir(workflowsDir)
-		if err != nil {
-			// If the directory doesn't exist, provide a specific error message.
-			if errors.Is(err, fs.ErrNotExist) {
-				Logger.Errorf("Workflows directory not found: %s", workflowsDir)
-			}
-			// For any other error reading the directory, log a error.
-			Logger.Errorf("Error reading workflows directory '%s': %v", workflowsDir, err)
-		}
-
-		// If no files are found in the directory, print a message.
-		if len(workflows) == 0 {
-			Logger.Printf("No workflow files found in %s", workflowsDir)
-		}
-
-		// Construct the path to the composite actions directory.
-		actionsDir := filepath.Join(ghDir, actDir)
-		// Read the workflows directory entries.
-		compositeActions, err := os.ReadDir(actionsDir)
-		if err != nil {
-			// If the directory doesn't exist, provide a specific error message.
-			if errors.Is(err, fs.ErrNotExist) {
-				Logger.Errorf("Workflows directory not found: %s", actionsDir)
-			}
-			// For any other error reading the directory, log a error.
-			Logger.Errorf("Error reading workflows directory '%s': %v", actionsDir, err)
-		}
-
-		// If no files are found in the directory, print a message.
-		if len(compositeActions) == 0 {
-			Logger.Printf("No workflow files found in %s", actionsDir)
-		}
-
-		actions, err := os.ReadDir(ghDir)
-		if err != nil {
-			// if the directory doesn't exist, provide a specific error message.
-			if errors.Is(err, fs.ErrNotExist) {
-				Logger.Fatalf("GitHub directory not found: %s", ghDir)
-			}
-			// for any other error reading the directory, log a fatal error.
+		// Without a .github directory there is nothing to do.
+		if _, err := os.Stat(ghDir); err != nil {
 			Logger.Fatalf("Error reading GitHub directory '%s': %v", ghDir, err)
 		}
 
-		Logger.Debugf("Found %d potential workflow files in %s", len(workflows), workflowsDir)
 		totalUpdates := 0
-
-		// Iterate through each entry found in the workflows directory.
-		for _, wf := range workflows {
-			// Skip directories and files starting with '.' (like .gitignore).
-			if wf.IsDir() || strings.HasPrefix(wf.Name(), ".") {
+		for _, src := range sources {
+			files, err := src.findFiles()
+			if errors.Is(err, fs.ErrNotExist) {
+				// Most repositories don't have every directory, so this isn't an error.
+				Logger.Debugf("Directory not found, skipping: %s", src.dir)
 				continue
 			}
-			// Only process files with .yml or .yaml extensions (case-insensitive comparison isn't strictly needed here based on typical filenames).
-			if !strings.HasSuffix(wf.Name(), ".yml") && !strings.HasSuffix(wf.Name(), ".yaml") {
-				Logger.Debugf("Skipping non-YAML file: %s", wf.Name())
-				continue
-			}
-
-			// Construct the full path to the workflow file.
-			filePath := filepath.Join(workflowsDir, wf.Name())
-			Logger.Printf("Processing workflow: %s", filePath)
-
-			// Call the function to update SHAs within this specific workflow file.
-			updated, err := UpdateWorkflowActionSHAs(ctx, client, filePath)
 			if err != nil {
-				// Log errors related to processing a single file but continue to the next.
-				Logger.Errorf("❌  Failed to process %s: %v", filePath, err)
-			} else if updated > 0 {
-				// Log success if updates were made.
-				Logger.Printf("✅  Updated %d action(s) in %s", updated, filePath)
-				totalUpdates += updated
-			} else {
-				// Log if no updates were needed for the file.
-				Logger.Printf("ℹ️  No actions needed updating in %s", filePath)
+				Logger.Errorf("Error reading directory '%s': %v", src.dir, err)
+				continue
+			}
+			Logger.Debugf("Found %d %s file(s) in %s", len(files), src.kind, src.dir)
+
+			for _, filePath := range files {
+				totalUpdates += processFile(ctx, client, src.kind, filePath)
 			}
 		}
 
-		// Iterate through each entry found in the GitHub directory.
-		for _, action := range actions {
-			// Skip directories and files starting with '.' (like .gitignore).
-			if action.IsDir() || strings.HasPrefix(action.Name(), ".") {
-				continue
-			}
-			// Only process files with .yml or .yaml extensions (case-insensitive comparison isn't strictly needed here based on typical filenames).
-			if !strings.HasSuffix(action.Name(), ".yml") &&
-				!strings.HasSuffix(action.Name(), ".yaml") {
-				Logger.Debugf("Skipping non-YAML file: %s", action.Name())
-				continue
-			}
-
-			// Construct the full path to the action file.
-			filePath := filepath.Join(ghDir, action.Name())
-
-			// Fast pre-check: only process files that are likely to contain 'uses:' (action/workflow candidates),
-			// or files specifically named action.yml/action.yaml (action metadata).
-			nameLower := strings.ToLower(action.Name())
-			candidateByName := nameLower == "action.yml" || nameLower == "action.yaml"
-
-			data, err := os.ReadFile(filePath) //nolint:gosec
-			if err != nil {
-				Logger.Errorf("❌  Failed to read %s: %v", filePath, err)
-				continue
-			}
-			content := string(data)
-			// dependabot.yml and releases.yml exists in .github, which previously got scanned
-			// we don't want to scan them, so this does some (hopefully not) naive searching for 'uses:'
-			// which is the yaml key we use to update actions & workflows. This is an attempt to not scan things
-			// that don't have that string in them.
-			if !candidateByName && !strings.Contains(content, "uses:") {
-				Logger.Debugf("Skipping non-action file: %s", filePath)
-				continue
-			}
-
-			Logger.Debugf("Processing action: %s", filePath)
-
-			// Call the function to update SHAs within this specific workflow file.
-			updated, err := UpdateWorkflowActionSHAs(ctx, client, filePath)
-			if err != nil {
-				// Log errors related to processing a single file but continue to the next.
-				Logger.Errorf("❌  Failed to process %s: %v", filePath, err)
-			} else if updated > 0 {
-				// Log success if updates were made.
-				Logger.Printf("✅  Updated %d action(s) in %s", updated, filePath)
-				totalUpdates += updated
-			} else {
-				// Log if no updates were needed for the file.
-				Logger.Printf("ℹ️  No actions needed updating in %s", filePath)
-			}
-		}
 		// Final summary of total updates made across all files.
 		Logger.Printf(
 			"Finished processing. Total actions updated across all files: %d",
 			totalUpdates,
 		)
 	},
+}
+
+// source describes a directory to search for files containing 'uses:' references.
+type source struct {
+	kind      string                 // What the files are, for log messages
+	dir       string                 // Directory to search
+	recursive bool                   // Whether to descend into subdirectories
+	match     func(path string) bool // Optional extra filter, applied to YAML files only
+}
+
+// sources lists every location that is searched, in processing order.
+var sources = []source{
+	// GitHub only loads workflows from the top level of .github/workflows.
+	{kind: "workflow", dir: filepath.Join(ghDir, wfDir)},
+	// Local actions live in their own directory: .github/actions/<name>/action.yml.
+	{kind: "action", dir: filepath.Join(ghDir, actDir), recursive: true, match: isActionMetadata},
+	// .github also holds unrelated YAML, such as dependabot.yml and release.yml.
+	{kind: "action", dir: ghDir, match: mayContainUses},
+}
+
+// findFiles returns the YAML files in the source's directory that pass its filter.
+//
+// Returns: The matching file paths, and an error if a directory cannot be read.
+func (s source) findFiles() ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != s.dir && !s.recursive {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		if ext := filepath.Ext(path); ext != ".yml" && ext != ".yaml" {
+			Logger.Debugf("Skipping non-YAML file: %s", path)
+			return nil
+		}
+		if s.match != nil && !s.match(path) {
+			Logger.Debugf("Skipping non-action file: %s", path)
+			return nil
+		}
+		files = append(files, path)
+		return nil
+	})
+	return files, err
+}
+
+// isActionMetadata reports whether path is an action metadata file (action.yml or action.yaml).
+func isActionMetadata(path string) bool {
+	name := strings.ToLower(filepath.Base(path))
+	return name == "action.yml" || name == "action.yaml"
+}
+
+// mayContainUses reports whether path is an action metadata file or mentions 'uses:' at all.
+func mayContainUses(path string) bool {
+	if isActionMetadata(path) {
+		return true
+	}
+	data, err := os.ReadFile(path) //nolint:gosec
+	if err != nil {
+		Logger.Errorf("❌  Failed to read %s: %v", path, err)
+		return false
+	}
+	return strings.Contains(string(data), "uses:")
+}
+
+// processFile updates a single file and logs the outcome. Failures are logged rather than
+// returned so that one bad file doesn't stop the rest from being processed.
+//
+// Returns: The number of references updated.
+func processFile(ctx context.Context, client *github.Client, kind, filePath string) int {
+	Logger.Printf("Processing %s: %s", kind, filePath)
+
+	updated, err := UpdateWorkflowActionSHAs(ctx, client, filePath)
+	if err != nil {
+		Logger.Errorf("❌  Failed to process %s: %v", filePath, err)
+		return 0
+	}
+	if updated == 0 {
+		Logger.Printf("ℹ️  No actions needed updating in %s", filePath)
+		return 0
+	}
+	Logger.Printf("✅  Updated %d action(s) in %s", updated, filePath)
+	return updated
 }
 
 // findUpdatesInNodes recursively searches a YAML node tree for 'uses:' keys,
