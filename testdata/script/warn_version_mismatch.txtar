@@ -1,0 +1,32 @@
+# A version comment that doesn't match the SHA is reported, but the file isn't changed.
+exec actlock
+stderr 'WARN.*''v4.1.0'' on line 6 doesn''t match .*, which is v4.1.6'
+stderr 'WARN.*''v3'' on line 7 doesn''t match .*, which is v4.1.6'
+stderr 'WARN.*''v4.1.6'' on line 8 doesn''t match .*, which is not a tagged version'
+! stderr 'WARN.*on line (9|10|11)'
+cmp .github/workflows/test.yml expected.yml
+
+-- .github/workflows/test.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.0
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v3
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v4.1.6
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # my note
+-- expected.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.0
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v3
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v4.1.6
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # my note
