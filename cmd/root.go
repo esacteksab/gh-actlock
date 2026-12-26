@@ -344,6 +344,12 @@ func handleUsesValue(
 		return nil // Indicate that this specific 'uses' value processing failed non-fatally
 	}
 
+	// Local references (./, ../ and $/) have no ref to pin.
+	if action.Type == "local" {
+		Logger.Debugf("Skipping local reference '%s' on line %d", usesValue, lineNum)
+		return nil
+	}
+
 	// We are only interested in pinning standard GitHub actions referenced as owner/repo/action@ref.
 	// Skip if it's not a 'github' type action (e.g., 'docker://...'), or if any required part is missing.
 	// Optionally uncomment the log below for more verbose output on skipped items.
