@@ -31,12 +31,14 @@ const (
 
 // Variables to hold build information, populated at build time.
 var (
-	Version string // Application version
-	Date    string // Build date
-	Commit  string // Git commit hash
-	BuiltBy string // Builder identifier
-	Update  bool   // Whether to update SHAs
-	Clear   bool   // Whether to clear cache
+	Version string   // Application version
+	Date    string   // Build date
+	Commit  string   // Git commit hash
+	BuiltBy string   // Builder identifier
+	Update  bool     // Whether to update SHAs
+	Clear   bool     // Whether to clear cache
+	Files   []string // Files to process instead of searching .github
+	Write   bool     // Whether to overwrite Files instead of printing the result
 	Logger  *log.Logger
 )
 
@@ -50,6 +52,10 @@ func init() {
 	// SetVersionTemplate customizes how the version is printed.
 	rootCmd.SetVersionTemplate(`{{printf "Version %s" .Version}}`)
 	rootCmd.Flags().BoolVarP(&Update, "update", "u", false, "update SHAs")
+	rootCmd.Flags().StringArrayVarP(&Files, "file", "f", nil,
+		"process this file instead of .github, and print the result to stdout")
+	rootCmd.Flags().BoolVarP(&Write, "write", "w", false,
+		"overwrite the --file instead of printing it (allows --file to be repeated)")
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
@@ -84,22 +90,30 @@ func Execute() {
 // rootCmd represents the base command when called without any subcommands.
 // It is the entry point for the actlock application.
 var rootCmd = &cobra.Command{
-	Use:   "actlock [arg]",                                              // How the command is invoked
+	Use:   "actlock",                                                    // How the command is invoked
 	Short: "actlock locks GitHub Actions to SHAs for greater security.", // Short description
 	// SilenceUsage prevents usage being printed on error (errors are handled explicitly).
 	SilenceUsage: true,
-	Args:         cobra.MaximumNArgs(1),
-	// Run defines the main logic of the command when it's executed.
-	Run: func(cmd *cobra.Command, args []string) {
+	// Without this, 'actlock ci.yml' or a mistyped subcommand would process all of .github.
+	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
-			fmt.Println("Echo: ", args[0])
+			cmd.SilenceUsage = false // Show the available commands and flags with this error
+			return fmt.Errorf("unknown command or argument %q", args[0])
 		}
-
+		return nil
+	},
+	// Run defines the main logic of the command when it's executed.
+	Run: func(_ *cobra.Command, _ []string) {
 		if Update {
 			Logger.Debugf("Running in update mode: will update actions to latest versions")
 		} else {
 			Logger.Debugf("Running in pin mode: will pin actions to specific SHAs")
 		}
+		// Check the files before changing any of them
+		if err := validateFiles(Files, Write); err != nil {
+			Logger.Fatal(err)
+		}
+
 		// context.Background() is the default context, suitable for the top-level command.
 		ctx := context.Background()
 
@@ -110,28 +124,19 @@ var rootCmd = &cobra.Command{
 			Logger.Fatalf("Failed to initialize GitHub client: %v", err)
 		}
 
-		// Without a .github directory there is nothing to do.
-		if _, err := os.Stat(ghDir); err != nil {
-			Logger.Fatalf("Error reading GitHub directory '%s': %v", ghDir, err)
+		// Without -w, a named file is only printed
+		if len(Files) > 0 && !Write {
+			if err := printFile(ctx, client, Files[0]); err != nil {
+				Logger.Fatalf("❌  Failed to process %s: %v", Files[0], err)
+			}
+			return
 		}
 
-		totalUpdates := 0
-		for _, src := range sources {
-			files, err := src.findFiles()
-			if errors.Is(err, fs.ErrNotExist) {
-				// Most repositories don't have every directory, so this isn't an error.
-				Logger.Debugf("Directory not found, skipping: %s", src.dir)
-				continue
-			}
-			if err != nil {
-				Logger.Errorf("Error reading directory '%s': %v", src.dir, err)
-				continue
-			}
-			Logger.Debugf("Found %d %s file(s) in %s", len(files), src.kind, src.dir)
-
-			for _, filePath := range files {
-				totalUpdates += processFile(ctx, client, src.kind, filePath)
-			}
+		var totalUpdates, failures int
+		if len(Files) > 0 {
+			totalUpdates, failures = processNamedFiles(ctx, client, Files)
+		} else {
+			totalUpdates = processSources(ctx, client)
 		}
 
 		// Final summary of total updates made across all files.
@@ -139,7 +144,115 @@ var rootCmd = &cobra.Command{
 			"Finished processing. Total actions updated across all files: %d",
 			totalUpdates,
 		)
+		if failures > 0 {
+			os.Exit(1)
+		}
 	},
+}
+
+// validateFiles checks the --file and --write flags, so that a mistake is reported before any
+// file is changed.
+//
+// - files: The values of the --file flag, which may be empty.
+// - write: The value of the --write flag.
+//
+// Returns: An error if the flags can't be combined or a file can't be processed.
+func validateFiles(files []string, write bool) error {
+	if write && len(files) == 0 {
+		return errors.New(
+			"-w/--write requires -f/--file: without --file, files in .github are always overwritten",
+		)
+	}
+	if !write && len(files) > 1 {
+		return errors.New(
+			"only one -f/--file can be printed: add -w/--write to overwrite the files instead",
+		)
+	}
+	for _, filePath := range files {
+		info, err := os.Stat(filePath)
+		if err != nil {
+			return fmt.Errorf("error reading file: %w", err)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("%q is a directory, not a file", filePath)
+		}
+	}
+	return nil
+}
+
+// printFile writes the updated content of a file to stdout, without changing the file. The whole
+// content is printed even if there is nothing to update. Log messages go to stderr.
+//
+// Returns: An error if the file can't be processed, in which case nothing is printed.
+func printFile(ctx context.Context, client *github.Client, filePath string) error {
+	Logger.Printf("Processing file: %s", filePath)
+
+	content, updated, err := updatedContent(ctx, client, filePath)
+	if err != nil {
+		return err
+	}
+	if updated == 0 {
+		Logger.Printf("ℹ️  No actions need updating in %s", filePath)
+	} else {
+		Logger.Printf("Would update %d action(s) in %s. Use -w/--write to save.", updated, filePath)
+	}
+	_, err = os.Stdout.WriteString(content)
+	return err
+}
+
+// processNamedFiles updates the files given with --file in place.
+//
+// Returns: The number of references updated, and the number of files that failed.
+func processNamedFiles(
+	ctx context.Context,
+	client *github.Client,
+	files []string,
+) (totalUpdates, failures int) {
+	for _, filePath := range files {
+		updated, err := processFile(ctx, client, "file", filePath)
+		if err != nil {
+			failures++
+		}
+		totalUpdates += updated
+	}
+	return totalUpdates, failures
+}
+
+// processSources updates every file found in the default locations under .github.
+//
+// Returns: The number of references updated.
+func processSources(ctx context.Context, client *github.Client) int {
+	// Without a .github directory there is nothing to do.
+	if _, err := os.Stat(ghDir); err != nil {
+		Logger.Fatalf("Error reading GitHub directory '%s': %v", ghDir, err)
+	}
+
+	totalUpdates := 0
+	for _, src := range sources {
+		files, err := src.findFiles()
+		if errors.Is(err, fs.ErrNotExist) {
+			// Most repositories don't have every directory, so this isn't an error.
+			Logger.Debugf("Directory not found, skipping: %s", src.dir)
+			continue
+		}
+		if err != nil {
+			Logger.Errorf("Error reading directory '%s': %v", src.dir, err)
+			continue
+		}
+		Logger.Debugf("Found %d %s file(s) in %s", len(files), src.kind, src.dir)
+
+		for _, filePath := range files {
+			// Files that were found, rather than named with --file, must be inside the project
+			if err := utils.ValidateWorkflowFilePath(filePath); err != nil {
+				Logger.Errorf("❌  Failed to process %s: %v", filePath, err)
+				continue
+			}
+			// A failure is already logged, and shouldn't stop the other files
+			updated, _ := processFile(ctx, client, src.kind, filePath)
+			totalUpdates += updated
+		}
+	}
+	return totalUpdates
 }
 
 // source describes a directory to search for files containing 'uses:' references.
@@ -211,24 +324,23 @@ func mayContainUses(path string) bool {
 	return strings.Contains(string(data), "uses:")
 }
 
-// processFile updates a single file and logs the outcome. Failures are logged rather than
-// returned so that one bad file doesn't stop the rest from being processed.
+// processFile updates a single file in place and logs the outcome, including any failure.
 //
-// Returns: The number of references updated.
-func processFile(ctx context.Context, client *github.Client, kind, filePath string) int {
+// Returns: The number of references updated, and an error if the file can't be processed.
+func processFile(ctx context.Context, client *github.Client, kind, filePath string) (int, error) {
 	Logger.Printf("Processing %s: %s", kind, filePath)
 
 	updated, err := UpdateWorkflowActionSHAs(ctx, client, filePath)
 	if err != nil {
 		Logger.Errorf("❌  Failed to process %s: %v", filePath, err)
-		return 0
+		return 0, err
 	}
 	if updated == 0 {
 		Logger.Printf("ℹ️  No actions needed updating in %s", filePath)
-		return 0
+		return 0, nil
 	}
 	Logger.Printf("✅  Updated %d action(s) in %s", updated, filePath)
-	return updated
+	return updated, nil
 }
 
 // findUpdatesInNodes recursively searches a YAML node tree for 'uses:' keys,
@@ -945,9 +1057,8 @@ func applyUpdatesToLines(originalContent string, updates map[int]string) (string
 	return output.String(), nil
 }
 
-// UpdateWorkflowActionSHAs reads a workflow file, parses its YAML structure,
-// identifies GitHub Actions needing SHA pinning, resolves the SHAs, and
-// modifies the file content in memory before writing it back.
+// UpdateWorkflowActionSHAs updates the action references in a workflow file and writes the
+// result back to the file.
 //
 // - ctx: The context for API calls, allows for cancellation/timeouts.
 // - client: The initialized GitHub client for making API requests.
@@ -961,42 +1072,72 @@ func UpdateWorkflowActionSHAs(
 	client *github.Client,
 	filePath string,
 ) (int, error) {
-	// Validate the workflow file path to prevent security issues
-	// This ensures the path doesn't contain dangerous patterns like path traversal
-	if err := utils.ValidateWorkflowFilePath(filePath); err != nil {
-		return 0, err // Return the validation error without modification
+	content, updated, err := updatedContent(ctx, client, filePath)
+	if err != nil || updated == 0 {
+		return updated, err
 	}
 
+	// Write the modified content back to the original file
+	// The nolint comments suppress security scanner warnings:
+	// - gosec: for using a variable filepath (the caller either validated it or got it from the user)
+	// - mnd: for using a "magic number" for file permissions
+	err = os.WriteFile( //nolint:gosec //nolint:mnd
+		filePath,
+		[]byte(content),
+		0o640, //nolint:mnd
+	)
+	if err != nil {
+		return updated, fmt.Errorf("error writing updated file %s: %w", filePath, err)
+	}
+	return updated, nil
+}
+
+// updatedContent reads a workflow file, parses its YAML structure, identifies GitHub Actions
+// needing SHA pinning, resolves the SHAs, and applies them to the content in memory. It doesn't
+// change the file.
+//
+// - ctx: The context for API calls, allows for cancellation/timeouts.
+// - client: The initialized GitHub client for making API requests.
+// - filePath: The path to the workflow file to process.
+//
+// Returns:
+//   - string: The whole content of the file, including any updates
+//   - int: The number of actions updated in the content
+//   - error: An error if reading, parsing or resolving fails
+func updatedContent(
+	ctx context.Context,
+	client *github.Client,
+	filePath string,
+) (content string, updatesMade int, err error) {
 	// Read the file content into memory
 	// The nolint:gosec comment suppresses a security scanner warning about using
-	// a variable filepath - we've already validated it above
+	// a variable filepath - the caller either validated it or got it from the user
 	data, err := os.ReadFile(filePath) //nolint:gosec
 	if err != nil {
-		return 0, fmt.Errorf("error reading file %s: %w", filePath, err)
+		return "", 0, fmt.Errorf("error reading file %s: %w", filePath, err)
 	}
 
 	// Skip processing if the file is empty
 	if len(data) == 0 {
 		Logger.Debugf("Skipping empty file: %s", filePath)
-		return 0, nil // Return 0 updates and no error
+		return "", 0, nil // Return 0 updates and no error
 	}
 
 	// Parse the workflow YAML into a structured AST (Abstract Syntax Tree)
 	// This preserves line numbers and structure for precise updates
 	root, err := parser.ParseWorkflowYAML(filePath, data)
 	if err != nil {
-		return 0, err // Return any parsing errors
+		return "", 0, err // Return any parsing errors
 	}
 
 	// If the parser returned nil (e.g., for an empty document), skip processing
 	if root == nil {
-		return 0, nil // Return 0 updates and no error
+		return string(data), 0, nil // Return 0 updates and no error
 	}
 
 	// Initialize a map to store the identified updates
 	// Keys are line numbers, values are the new 'uses:' strings
 	updates := make(map[int]string)
-	updatesMade := 0 // Counter for updates identified
 
 	// Recursively traverse the YAML AST to find 'uses:' keys and populate the updates map
 	// We start from the first content node of the root (usually a DocumentNode or MappingNode)
@@ -1004,38 +1145,23 @@ func UpdateWorkflowActionSHAs(
 		err = findUpdatesInNodes(ctx, client, root.Content[0], updates, &updatesMade)
 		if err != nil {
 			// Return the number of updates found before the error and the error itself
-			return updatesMade, err
+			return "", updatesMade, err
 		}
 	}
 
-	// Apply updates if any were identified
-	if updatesMade > 0 {
-		Logger.Debugf("Applying %d update(s) to %s", updatesMade, filePath)
+	if updatesMade == 0 {
+		return string(data), 0, nil
+	}
 
-		// Modify the original file content line by line with the updates
-		updatedContent, err := applyUpdatesToLines(string(data), updates)
-		if err != nil {
-			return updatesMade, fmt.Errorf(
-				"error applying updates to lines for %s: %w",
-				filePath,
-				err,
-			)
-		}
-
-		// Write the modified content back to the original file
-		// The nolint comments suppress security scanner warnings:
-		// - gosec: for using a variable filepath (already validated)
-		// - mnd: for using a "magic number" for file permissions
-		err = os.WriteFile( //nolint:gosec //nolint:mnd
+	// Modify the original file content line by line with the updates
+	Logger.Debugf("Applying %d update(s) to %s", updatesMade, filePath)
+	content, err = applyUpdatesToLines(string(data), updates)
+	if err != nil {
+		return "", updatesMade, fmt.Errorf(
+			"error applying updates to lines for %s: %w",
 			filePath,
-			[]byte(updatedContent),
-			0o640, //nolint:mnd
+			err,
 		)
-		if err != nil {
-			return updatesMade, fmt.Errorf("error writing updated file %s: %w", filePath, err)
-		}
 	}
-
-	// Return the total number of updates made and nil error if successful
-	return updatesMade, nil
+	return content, updatesMade, nil
 }

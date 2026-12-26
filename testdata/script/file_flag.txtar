@@ -1,0 +1,119 @@
+# -f/--file processes only the given file, wherever it is (issue #77). It prints the result to
+# stdout, with messages on stderr, and leaves the file alone.
+exec actlock -f templates/one.yml
+cmp stdout expected.yml
+stderr 'Would update 1 action\(s\) in templates/one.yml'
+! stderr '(Updated|updated across)'
+cmp templates/one.yml original.yml
+
+# The whole file is printed even if there is nothing to change
+exec actlock --file expected.yml
+cmp stdout expected.yml
+stderr 'No actions need updating'
+
+# Nothing is printed for invalid YAML
+! exec actlock -f invalid.yml
+! stdout .
+stderr 'error parsing YAML file invalid.yml'
+
+# -w/--write overwrites the files, and prints nothing
+exec actlock -f templates/one.yml -f 'templates/two, three.txt' --write
+! stdout .
+stderr 'Total actions updated across all files: 2'
+cmp templates/one.yml expected.yml
+cmp 'templates/two, three.txt' expected.yml
+cmp .github/workflows/test.yml original.yml
+
+# Mistakes are reported before any file is changed
+! exec actlock -f templates/four.yml -f missing.yml -w
+stderr 'missing.yml: no such file'
+! exec actlock -f templates/four.yml -f templates -w
+stderr 'is a directory'
+! exec actlock -f templates/four.yml -f templates/one.yml
+stderr 'only one -f/--file can be printed'
+! stdout .
+! exec actlock -w
+stderr '-w/--write requires -f/--file'
+! exec actlock -w -f templates/four.yml templates/one.yml
+stderr 'unknown command or argument "templates/one.yml"'
+cmp templates/four.yml original.yml
+
+# Without -f, an argument is an error that shows the usage, and nothing is processed
+! exec actlock ci.yml
+stderr 'unknown command or argument "ci.yml"'
+stderr 'Available Commands:'
+stderr '-f, --file'
+! stderr 'Processing'
+cmp .github/workflows/test.yml original.yml
+
+# With -w, a failure doesn't stop the other files, but it does set the exit code
+! exec actlock -f invalid.yml -f templates/four.yml -w
+stderr 'Failed to process invalid.yml'
+cmp templates/four.yml expected.yml
+
+# Outside the current directory by relative and absolute path, and without a .github directory
+cd project
+exec actlock -f ../outside/one.yml -f $WORK/outside/two.yml -w
+cmp ../outside/one.yml ../expected.yml
+cmp ../outside/two.yml ../expected.yml
+
+-- .github/workflows/test.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- templates/one.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- templates/two, three.txt --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- templates/four.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- outside/one.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- outside/two.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- original.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+-- expected.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57  # v4.2.0
+-- project/.keep --
+-- invalid.yml --
+on: [push
+jobs: }

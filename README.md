@@ -56,6 +56,8 @@ gh ext install esacteksab/gh-actlock
 
 - `gh actlock`: Default command to pin actions and shared workflows to the full commit SHA of the current ref.
 - `gh actlock -u` or `gh actlock --update`: Update existing pinned SHAs to latest[^1] versions.
+- `gh actlock -f <path>` or `gh actlock --file <path>`: Process only this file and print the result, without changing the file. See [Processing a Single File](#processing-a-single-file).
+- `gh actlock -f <path> -w` or `gh actlock --file <path> --write`: Process only this file and overwrite it.
 - `gh actlock clear -f` or `gh actlock clear --force`: Clear the local cache.
 
 Navigate to your repository's root directory and run:
@@ -93,6 +95,41 @@ This will:
 1. Update the existing full commit SHA to the latest[^1] version's full commit SHA while preserving the original reference in an inline comment
 
 For shared workflows, it converts references like `uses: owner/.github/.github/workflows/file.yml@tag` to use the corresponding SHA while keeping the original tag as a comment.
+
+### Processing a Single File
+
+Use the `-f` or `--file` flag to process one file, wherever it is. It doesn't have to be in a `.github/` directory, or in the current directory.
+
+> [!IMPORTANT]
+> `gh actlock` on its own overwrites the files in `.github/`. With `-f`, it prints the result to stdout and leaves the file alone, unless you add `-w` or `--write`.
+
+```bash
+# Print the result
+gh actlock -f templates/ci.yml
+
+# Save it to another file
+gh actlock -f templates/ci.yml > pinned.yml
+
+# Preview the changes
+gh actlock -f templates/ci.yml | diff templates/ci.yml -
+
+# Update to the latest versions, and overwrite the file
+gh actlock -u -f templates/ci.yml -w
+
+# Overwrite several files
+gh actlock -f templates/ci.yml -f ../other-repo/action.yml -w
+```
+
+> [!WARNING]
+> Don't redirect the output to the file you are processing. With `gh actlock -f ci.yml > ci.yml`, your shell empties `ci.yml` before `actlock` can read it. Use `gh actlock -f ci.yml -w` instead.
+
+- Only the YAML is written to stdout. Messages go to stderr, so they don't end up in a pipe or a redirected file.
+- If there is nothing to change, the whole file is still printed.
+- If the file can't be read or isn't valid YAML, nothing is printed and the exit code is `1`. With `-w`, any other files are still processed.
+- If a single reference can't be resolved, such as a tag that doesn't exist, it is reported and left as it is. The rest of the file is still processed, and the exit code is `0`.
+- More than one `-f` requires `-w`, because several files can't be printed as one.
+- `-w` requires `-f`. It has no effect on `gh actlock` alone, which always overwrites, so using it there is an error.
+- A file name without `-f`, as in `gh actlock ci.yml`, is an error. Nothing is processed.
 
 ### Managing Local Cache
 
