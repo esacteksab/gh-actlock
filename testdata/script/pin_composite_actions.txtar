@@ -1,0 +1,59 @@
+# Local actions live in .github/actions/<name>/action.yml. Pins a full version tag, so the
+# expected SHA doesn't change when actions/cache publishes a new release.
+exec actlock
+
+stderr 'Processing action: .github/actions/one/action.yml'
+stderr 'Processing action: .github/actions/group/two/action.yaml'
+stderr 'Total actions updated across all files: 3'
+
+cmp .github/actions/one/action.yml expected-action.yml
+cmp .github/actions/group/two/action.yaml expected-action.yml
+cmp .github/workflows/test.yml expected-workflow.yml
+
+# Only action metadata files are touched under .github/actions
+cmp .github/actions/one/fixture.yml expected-fixture.yml
+
+-- .github/actions/one/action.yml --
+name: one
+description: composite action
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4.2.0
+    - uses: ./.github/actions/group/two
+-- .github/actions/group/two/action.yaml --
+name: one
+description: composite action
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4.2.0
+    - uses: ./.github/actions/group/two
+-- .github/actions/one/fixture.yml --
+- uses: actions/cache@v4.2.0
+-- .github/workflows/test.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4.2.0
+      - uses: ./.github/actions/one
+-- expected-action.yml --
+name: one
+description: composite action
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57  # v4.2.0
+    - uses: ./.github/actions/group/two
+-- expected-fixture.yml --
+- uses: actions/cache@v4.2.0
+-- expected-workflow.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57  # v4.2.0
+      - uses: ./.github/actions/one

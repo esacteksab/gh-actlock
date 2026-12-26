@@ -130,9 +130,11 @@ func ParseActionReference(uses string) (WorkflowAction, error) {
 		return action, errors.New("empty action reference")
 	}
 
-	// Check for local path action (starts with ./ or ../)
-	// Local actions reference code in the same repository
-	if strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "../") {
+	// Check for local references (start with ./, ../ or $/)
+	// These point at code in the same repository, so there is no ref to pin.
+	// $/ is the self repository syntax, which resolves to the running commit.
+	if strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "../") ||
+		strings.HasPrefix(uses, "$/") {
 		action.Type = "local"
 		action.Repo = uses // Store the local path in Repo field for simplicity
 		return action, nil

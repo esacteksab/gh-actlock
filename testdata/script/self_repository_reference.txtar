@@ -1,0 +1,43 @@
+# '$/' references resolve to the running commit, so there is no ref to pin (issue #283).
+# They are only mentioned in debug output, and the file is left alone.
+exec actlock
+stderr 'Skipping local reference ''\$/.github/actions/build'' on line 6'
+stderr 'Skipping local reference ''\$/.github/workflows/reusable.yml'' on line 8'
+! stderr 'parsing error'
+cmp .github/workflows/test.yml expected.yml
+
+env ACTLOCK_DEBUG=false
+exec actlock -u
+! stderr 'Skipping'
+cmp .github/workflows/test.yml expected.yml
+
+# A third-party reference with no ref is still reported as an error
+cp missing-ref.yml .github/workflows/test.yml
+exec actlock
+stderr 'missing explicit @ref'
+
+-- .github/workflows/test.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: $/.github/actions/build
+  deploy:
+    uses: $/.github/workflows/reusable.yml
+-- expected.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: $/.github/actions/build
+  deploy:
+    uses: $/.github/workflows/reusable.yml
+-- missing-ref.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout
