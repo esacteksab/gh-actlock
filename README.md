@@ -70,6 +70,7 @@ The extension will:
 1. Analyze each file and identify any action or shared workflow references.
 1. Resolve non-SHA references (tags, branches) to their corresponding full commit SHAs.
 1. Update each action or workflow file with the full commit SHA of the existing reference, preserving the original reference as an inline comment.
+1. Add the version as an inline comment to references that are already pinned to a SHA but have no comment. The SHA doesn't change. Existing comments are left alone, but a version that doesn't match the SHA is reported as a warning.
 
 > [!IMPORTANT]
 > Make sure you run the command from your repository's root directory where the `.github/` directory is located.

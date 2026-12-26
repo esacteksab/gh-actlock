@@ -1,0 +1,41 @@
+# References already pinned to a SHA gain the version as a comment (issue #102). The SHA never
+# changes. Existing comments, SHAs without a tag and inline mappings are left alone.
+exec actlock
+stderr 'already pinned to SHA: a5ac7e51b41094c92402da3b24376905380afc29  # v4.1.6'
+stderr 'Inline mapping on line 11 is not supported'
+stderr 'Total actions updated across all files: 2'
+cmp .github/workflows/test.yml expected.yml
+
+# Running it again changes nothing
+exec actlock
+stderr 'Total actions updated across all files: 0'
+cmp .github/workflows/test.yml expected.yml
+
+-- .github/workflows/test.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29
+        with:
+          persist-credentials: false
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # my note
+      - uses: actions/checkout@0000000000000000000000000000000000000000
+      - { uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 }
+  call:
+    uses: esacteksab/.github/.github/workflows/tools.yml@49cdd085ddaf28e61b9e0d820b94dd268b067ce8
+-- expected.yml --
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29  # v4.1.6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # my note
+      - uses: actions/checkout@0000000000000000000000000000000000000000
+      - { uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 }
+  call:
+    uses: esacteksab/.github/.github/workflows/tools.yml@49cdd085ddaf28e61b9e0d820b94dd268b067ce8  # v0.88.10

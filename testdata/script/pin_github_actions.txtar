@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4 # Known tag/branch
       - name: Setup Go v5 (branch/tag)
         uses: actions/setup-go@v5 # Known tag/vX tag
-      - name: Action with specific SHA (should not change)
+      - name: Action with specific SHA (only gains a version comment)
         uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29
       - name: Non-existent ref
         uses: actions/checkout@vNonExistentTag123
@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Setup Go v5 (branch/tag)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
-      - name: Action with specific SHA (should not change)
-        uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29
+      - name: Action with specific SHA (only gains a version comment)
+        uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29  # v4.1.6
       - name: Non-existent ref
         uses: actions/checkout@vNonExistentTag123

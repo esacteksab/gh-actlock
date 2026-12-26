@@ -267,6 +267,16 @@ func findUpdatesInNodes(
 			// Check if the current key is 'uses' and the value is a simple scalar (a single string).
 			if keyNode.Kind == yaml.ScalarNode && keyNode.Value == "uses" &&
 				valueNode.Kind == yaml.ScalarNode {
+				// Updates replace the rest of the line and end in a comment, which would
+				// swallow the closing brace of an inline mapping like '{ uses: a/b@v1 }'.
+				if node.Style&yaml.FlowStyle != 0 {
+					Logger.Errorf(
+						"Inline mapping on line %d is not supported. Skipping 'uses: %s'.",
+						valueNode.Line,
+						valueNode.Value,
+					)
+					continue
+				}
 				// If it's a 'uses:' entry, handle its specific value.
 				err := handleUsesValue(ctx, client, valueNode, updates, updatesMade)
 				if err != nil {
@@ -358,35 +368,169 @@ func handleUsesValue(
 		return nil
 	}
 
+	return handleGitHubReference(ctx, client, action, valueNode, updates, updatesMade)
+}
+
+// handleGitHubReference pins, updates or checks a reference to a GitHub action or reusable
+// workflow, depending on the Update flag and whether the reference is already pinned.
+//
+// - ctx: The context for API calls, allows for cancellation/timeouts.
+// - client: The initialized GitHub client for making API requests.
+// - action: The parsed action or workflow reference.
+// - valueNode: The YAML scalar node containing the reference.
+// - updates: A map to store line numbers and their replacement strings.
+// - updatesMade: A pointer to an integer counter that tracks the number of updates.
+//
+// Returns: An error if a critical operation fails, otherwise nil.
+func handleGitHubReference(
+	ctx context.Context,
+	client *github.Client,
+	action parser.WorkflowAction,
+	valueNode *yaml.Node,
+	updates map[int]string,
+	updatesMade *int,
+) error {
+	lineNum := valueNode.Line
 	// Check if the ref is already a full SHA
 	isSHA := len(action.Ref) == githubclient.SHALength && githubclient.IsHexString(action.Ref)
 
-	// Check if it's likely a reusable workflow
-	isWorkflow := strings.Contains(action.Repo, ".yml") || strings.Contains(action.Repo, ".yaml")
+	comment := valueNode.LineComment
 
-	// Delegate to the appropriate handler
-	if isWorkflow {
-		return handleWorkflowReference(
-			ctx,
-			client,
-			action,
-			usesValue,
-			lineNum,
-			updates,
-			updatesMade,
-			isSHA,
-		)
+	// Without -u, a pinned reference keeps its SHA and only gains a missing version comment
+	if isSHA && !Update {
+		if comment != "" {
+			return checkVersionComment(ctx, client, action, lineNum, comment)
+		}
+		return annotatePinnedReference(ctx, client, action, lineNum, updates, updatesMade)
 	}
-	return handleActionReference(
+
+	// Check if it's likely a reusable workflow
+	handle := handleActionReference
+	if strings.Contains(action.Repo, ".yml") || strings.Contains(action.Repo, ".yaml") {
+		handle = handleWorkflowReference
+	}
+	// With -u, a reference is only finished if it has both the latest SHA and a comment
+	isCommentedSHA := isSHA && comment != ""
+	err := handle(
 		ctx,
 		client,
 		action,
-		usesValue,
+		valueNode.Value,
 		lineNum,
 		updates,
 		updatesMade,
-		isSHA,
+		isCommentedSHA,
 	)
+	if err != nil {
+		return err
+	}
+	if _, updated := updates[lineNum]; isCommentedSHA && !updated {
+		return checkVersionComment(ctx, client, action, lineNum, comment)
+	}
+	return nil
+}
+
+// checkVersionComment warns if the version in a pinned reference's inline comment isn't the
+// version its SHA points to. Comments that don't start with a version are ignored.
+//
+// - ctx: The context for API calls, allows for cancellation/timeouts.
+// - client: The initialized GitHub client for making API requests.
+// - action: The parsed action or workflow reference, whose Ref is a full SHA.
+// - lineNum: The line number in the file where this reference appears.
+// - comment: The inline comment, including the leading '#'.
+//
+// Returns: An error if the repository's tags cannot be read, otherwise nil.
+func checkVersionComment(
+	ctx context.Context,
+	client *github.Client,
+	action parser.WorkflowAction,
+	lineNum int,
+	comment string,
+) error {
+	pinned := fmt.Sprintf("%s/%s@%s", action.Name, action.Repo, action.Ref)
+	Logger.Debugf(
+		"ℹ️  '%s' on line %d already pinned to SHA: %s  %s",
+		pinned,
+		lineNum,
+		action.Ref,
+		comment,
+	)
+
+	version := githubclient.VersionFromComment(comment)
+	if version == "" {
+		return nil
+	}
+	repo, _, _ := strings.Cut(action.Repo, "/")
+	matches, actual, err := githubclient.VersionMatchesSHA(
+		ctx,
+		client,
+		action.Name,
+		repo,
+		action.Ref,
+		version,
+	)
+	if err != nil || matches {
+		return err
+	}
+	if actual == "" {
+		actual = "not a tagged version"
+	}
+	Logger.Warnf(
+		"Version comment '%s' on line %d doesn't match '%s', which is %s",
+		version,
+		lineNum,
+		pinned,
+		actual,
+	)
+	return nil
+}
+
+// annotatePinnedReference adds the version as an inline comment to a reference that is already
+// pinned to a SHA but has no comment. The SHA itself never changes.
+//
+// - ctx: The context for API calls, allows for cancellation/timeouts.
+// - client: The initialized GitHub client for making API requests.
+// - action: The parsed action or workflow reference, whose Ref is a full SHA.
+// - lineNum: The line number in the file where this reference appears.
+// - updates: A map to store line numbers and their replacement strings.
+// - updatesMade: A pointer to an integer counter that tracks the number of updates.
+//
+// Returns: An error if the repository's tags cannot be read, otherwise nil.
+func annotatePinnedReference(
+	ctx context.Context,
+	client *github.Client,
+	action parser.WorkflowAction,
+	lineNum int,
+	updates map[int]string,
+	updatesMade *int,
+) error {
+	pinned := fmt.Sprintf("%s/%s@%s", action.Name, action.Repo, action.Ref)
+	// The repo field may include a subpath, such as "repo/path/to/workflow.yml"
+	repo, _, _ := strings.Cut(action.Repo, "/")
+	tag, err := githubclient.FindTagForSHA(ctx, client, action.Name, repo, action.Ref)
+	if err != nil {
+		return err
+	}
+	if tag == "" {
+		Logger.Debugf(
+			"ℹ️  '%s' on line %d already pinned to SHA: %s (no matching tag)",
+			pinned,
+			lineNum,
+			action.Ref,
+		)
+		return nil
+	}
+
+	Logger.Debugf(
+		"ℹ️  '%s' on line %d already pinned to SHA: %s  # %s",
+		pinned,
+		lineNum,
+		action.Ref,
+		tag,
+	)
+	updates[lineNum] = fmt.Sprintf("%s  # %s", pinned, tag)
+	*updatesMade++
+	return nil
 }
 
 // handleWorkflowReference processes a reusable workflow reference and either updates it to the latest version
@@ -400,7 +544,7 @@ func handleUsesValue(
 // - lineNum: The line number in the workflow file where this workflow reference appears.
 // - updates: A map to store line numbers and their replacement strings.
 // - updatesMade: A pointer to an integer counter that tracks the number of updates.
-// - isSHA: A boolean indicating if the current reference is already a full SHA.
+// - isCommentedSHA: Whether the current reference is already a full SHA with an inline comment.
 //
 // Returns: An error if a critical operation fails, otherwise nil.
 func handleWorkflowReference(
@@ -411,7 +555,7 @@ func handleWorkflowReference(
 	lineNum int,
 	updates map[int]string,
 	updatesMade *int,
-	isSHA bool,
+	isCommentedSHA bool,
 ) error {
 	owner := action.Name     // Repository owner (user or organization)
 	repoField := action.Repo // Repository name potentially with subpath (e.g., "repo/path/to/workflow.yml")
@@ -474,7 +618,7 @@ func handleWorkflowReference(
 		)
 
 		// Check if the workflow is already up-to-date
-		if isSHA && ref == commitSHA {
+		if isCommentedSHA && ref == commitSHA {
 			// If current reference is already the latest SHA, no update needed
 			Logger.Debugf(
 				"  Workflow %s already up-to-date with SHA %s (latest ref: %s). No change needed.",
@@ -493,12 +637,6 @@ func handleWorkflowReference(
 		// --- Workflow Pinning Mode ---
 		// When Update is false, we're pinning existing references to their current SHA
 	} else {
-		// If the reference is already a SHA, no need to pin it
-		if isSHA {
-			Logger.Debugf("ℹ️  Workflow '%s' on line %d already pinned to SHA: %s", usesValue, lineNum, ref)
-			return nil // Already pinned, no update needed
-		}
-
 		// Resolve the branch/ref to use (handles empty refs by finding default branch)
 		branchName, originalRefForComment, err := resolveWorkflowRef(ctx, client, owner, repoNameForAPI, ref, fullPathForUses)
 		if err != nil {
@@ -542,7 +680,7 @@ func handleWorkflowReference(
 // - lineNum: The line number in the workflow file where this action reference appears.
 // - updates: A map to store line numbers and their replacement strings.
 // - updatesMade: A pointer to an integer counter that tracks the number of updates.
-// - isSHA: A boolean indicating if the current reference is already a full SHA.
+// - isCommentedSHA: Whether the current reference is already a full SHA with an inline comment.
 //
 // Returns: An error if a critical operation fails, otherwise nil.
 func handleActionReference(
@@ -553,7 +691,7 @@ func handleActionReference(
 	lineNum int,
 	updates map[int]string,
 	updatesMade *int,
-	isSHA bool,
+	isCommentedSHA bool,
 ) error {
 	owner := action.Name    // Repository owner (user or organization)
 	repoName := action.Repo // Repository name without owner prefix potentially with subpath
@@ -621,7 +759,7 @@ func handleActionReference(
 		)
 
 		// Check if the action is already up-to-date
-		if isSHA && ref == commitSHA {
+		if isCommentedSHA && ref == commitSHA {
 			// If current reference is already the latest SHA, no update needed
 			Logger.Debugf(
 				"  Action %s already up-to-date with SHA %s (latest ref: %s). No change needed.",
@@ -638,12 +776,6 @@ func handleActionReference(
 		return nil // Successfully processed action in update mode
 	} else {
 		// Pin mode: Pin existing references to their current SHA
-
-		// If the reference is already a SHA, no need to pin it
-		if isSHA {
-			Logger.Debugf("ℹ️  Action '%s' on line %d already pinned to SHA: %s", usesValue, lineNum, ref)
-			return nil // Already pinned, no update needed
-		}
 
 		// Resolve the current reference to its commit SHA
 		Logger.Debugf("🔍  Resolving SHA for action: %s (repo: %s/%s) @%s (line %d)",
