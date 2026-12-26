@@ -16,4 +16,4 @@ permissions:
 
 jobs:
   goreleaser-reusable:
-    uses: esacteksab/.github/.github/workflows/go-release.yml@ee618b6b44fc9d1b17be6b603313c5b56088c1c3  # v0.90.0
+    uses: esacteksab/.github/.github/workflows/go-release.yml@2683f6c62a10a403ba8281a0f1fcd632349d750f  # v0.90.1
